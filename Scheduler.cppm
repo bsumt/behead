@@ -11,42 +11,40 @@ struct Task {
 
 export class Scheduler {
   public:
-    Scheduler(const std::vector<File>& entryPoints) {
-      // find the source nodes in the DAG; no dependencies
-      // generate the DAG first
-      auto& fileMgr = FileManager::getInstance(); 
+    enum class VisitState {
+      Unvisited = 0,
+      RecStack = 1,
+      Visited = 2,
+    };
 
-      auto fileQueue = std::deque<File>(std::begin(entryPoints), std::end(entryPoints));
+    enum class Report {
+      HasCycle,
+      Success,
+    };
+
+    using VisitMap = std::map<File, VisitState>;
+
+    //
+    Scheduler(const Scheduler&) = delete;
+    Scheduler& operator=(const Scheduler&) = delete;
+
+    Scheduler(const std::vector<File>& entryPoints) {
+      auto visited = VisitMap();
       auto noDepFiles = std::vector<File>();
 
-      while (not fileQueue.empty()) {
-        auto file = fileQueue.front();
-        fileQueue.pop_front();
-
-        auto deps = fileMgr.findDeps(file);
-        if (deps.empty()) {
-          noDepFiles.push_back(file);
-        }
-
-        for (const auto& dep : deps) {
-          auto it = fileToDependents.find(dep);
-          if (it != std::end(fileToDependents)) {
-            it->second.push_back(file);
-            fileQueue.push_back(dep);
-          } else {
-            fileToDependents.emplace(dep, std::vector<File>{file});
-            numDepsToProcess[file]++;
-          }
-        }
+      for (const auto& entryPt : entryPoints) {
+        if (visited[entryPt] == VisitState::Visited)
+          continue;
+        if (generateDepGraph(entryPt, visited, noDepFiles) == Report::HasCycle)
+          throw std::runtime_error("the dependency graph has a cycle");
       }
 
-      // for the files with 0 deps, add them to taskQ
-      // file must be a copy because the task takes file by ref
-      for (auto file : noDepFiles) {
+      for (const auto& file : noDepFiles) {
         if (auto maybeTask = createTaskFromFile(file))
           taskQ.push(*maybeTask);
       }
     }
+    
 
     void run() {
       while (not taskQ.empty()) {
@@ -64,6 +62,36 @@ export class Scheduler {
 
     std::map<File, int> numDepsToProcess;
 
+    // detects cyclic dependencies and adds edges to fileToDependents
+    Report generateDepGraph(const File& file, VisitMap& visited, std::vector<File>& noDepFiles) {
+      visited[file] = VisitState::RecStack;
+      auto& fileMgr = FileManager::getInstance();
+      
+      // Invariant: files returned from findDeps will always be CPP or Module files
+      auto deps = fileMgr.findDeps(file);
+      numDepsToProcess[file] = deps.size();
+
+      if (deps.empty())
+        noDepFiles.push_back(file);
+
+      for (const auto& dep : deps) {
+        auto visitState = visited[dep];
+        if (visitState == VisitState::RecStack)
+          return Report::HasCycle;
+        
+        fileToDependents[dep].push_back(file);
+
+        if (visitState == VisitState::Visited)
+          continue;
+
+        if (generateDepGraph(dep, visited, noDepFiles) == Report::HasCycle)
+          return Report::HasCycle;
+      }
+
+      visited[file] = VisitState::Visited;
+      return Report::Success;
+    }
+
     // creates a task to build the given file
     // will build and precompile a module for .cppm
     // will just build for .cpp
@@ -72,7 +100,7 @@ export class Scheduler {
       if (file.fileType != FileType::Module and file.fileType != FileType::CPP)
         return std::nullopt;
 
-      auto action = [this, &file]() -> void {
+      auto action = [this, file]() -> void {
         auto& fileMgr = FileManager::getInstance();
         
         switch (file.fileType) {
@@ -87,14 +115,14 @@ export class Scheduler {
               return;
             }
             for (const auto& dependent : it->second) {
-              if (numDepsToProcess[dependent] > 0) {
-                numDepsToProcess[dependent]--;
+              if (--numDepsToProcess[dependent] > 0) {
                 continue;
               }
               // no deps left to build/process, so add the dependent to queue as a task
               if (auto maybeTask = createTaskFromFile(dependent))
                 taskQ.push(*maybeTask);
             }
+            return;
           }
           default:
             return;
