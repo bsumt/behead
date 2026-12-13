@@ -5,12 +5,24 @@ import FileManager;
 import Json;
 import std;
 
-struct Task {
-  std::function<void(void)> action;
-};
-
 export class Scheduler {
   public:
+
+    // lower = higher priority
+    enum class TaskPriority {
+      Precompile = 1,
+      Build = 2,
+    };
+
+    struct Task {
+      TaskPriority priority;
+      std::function<void(void)> action;
+
+      std::strong_ordering operator<=>(const Task& other) const {
+        return priority <=> other.priority;
+      }
+    };
+
     enum class VisitState {
       Unvisited = 0,
       RecStack = 1,
@@ -40,22 +52,21 @@ export class Scheduler {
       }
 
       for (const auto& file : noDepFiles) {
-        if (auto maybeTask = createTaskFromFile(file))
-          taskQ.push(*maybeTask);
+        pushTasks(file);
       }
     }
     
 
     void run() {
       while (not taskQ.empty()) {
-        auto task = taskQ.front();
+        auto task = taskQ.top();
         taskQ.pop();
         task.action();
       }
     }
 
   private:
-    std::queue<Task> taskQ;
+    std::priority_queue<Task, std::vector<Task>, std::greater<Task>> taskQ;
 
     // a map from direct dependency to the cpp/cppm files that depend on it
     std::map<File, std::vector<File>> fileToDependents;
@@ -92,43 +103,56 @@ export class Scheduler {
       return Report::Success;
     }
 
-    // creates a task to build the given file
-    // will build and precompile a module for .cppm
-    // will just build for .cpp
-    std::optional<Task> createTaskFromFile(const File& file) {
-      if (file.fileType != FileType::Module and file.fileType != FileType::CPP)
-        return std::nullopt;
+    std::optional<Task> createBuildTask(const File& file) {
+      auto action = [file]() -> void {
+        auto& fileMgr = FileManager::getInstance();
+        auto result = fileMgr.build(file);
+        if (not result)
+          throw std::runtime_error(result.error().msg);
+      };
+      
+      return Task{TaskPriority::Build, std::move(action)};
+    }
 
+    std::optional<Task> createPrecompileTask(const File& file) {
       auto action = [this, file]() -> void {
         auto& fileMgr = FileManager::getInstance();
-        
-        switch (file.fileType) {
-          case FileType::Module:
-            fileMgr.precompile(file);
-            [[fallthrough]];
-          case FileType::CPP: {
-            fileMgr.build(file);
-            
-            auto it = fileToDependents.find(file);
-            if (it == std::end(fileToDependents)) {
-              return;
-            }
-            for (const auto& dependent : it->second) {
-              if (--numDepsToProcess[dependent] > 0) {
-                continue;
-              }
-              // no deps left to build/process, so add the dependent to queue as a task
-              if (auto maybeTask = createTaskFromFile(dependent))
-                taskQ.push(*maybeTask);
-            }
-            return;
-          }
-          default:
-            return;
+
+        auto result = fileMgr.precompile(file);
+        if (not result)
+          throw std::runtime_error(result.error().msg);
+
+        auto it = fileToDependents.find(file);
+        if (it == std::end(fileToDependents)) {
+          return;
         }
+        for (const auto& dependent : it->second) {
+          if (--numDepsToProcess[dependent] > 0) {
+            continue;
+          }
+
+          // no deps left to build/process, so add the dependent to queue as a task
+          pushTasks(dependent);
+        }
+        return;
       };
-  
-      return Task{std::move(action)};
+
+      return Task{TaskPriority::Precompile, std::move(action)};
+    }
+
+    void pushTasks(const File& file) {
+      switch (file.fileType) {
+        case FileType::Module:
+          if (auto maybeTask = createPrecompileTask(file))
+            taskQ.push(std::move(*maybeTask));
+          [[fallthrough]];
+        case FileType::CPP:
+          if (auto maybeTask = createBuildTask(file))
+            taskQ.push(std::move(*maybeTask));
+          return;
+        default:
+          return;
+      }
     }
 };
 
