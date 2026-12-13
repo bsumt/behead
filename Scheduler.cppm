@@ -57,16 +57,26 @@ export class Scheduler {
     }
     
 
+    // runs every task, then links the objects into ./a.out
     void run() {
       while (not taskQ.empty()) {
         auto task = taskQ.top();
         taskQ.pop();
         task.action();
       }
+
+      auto linked = link();
+      if (not linked)
+        throw std::runtime_error(linked.error().msg);
     }
 
   private:
     std::priority_queue<Task, std::vector<Task>, std::greater<Task>> taskQ;
+
+    // links everything in .build into ./a.out
+    std::expected<void, CompileError> link() {
+      return FileManager::getInstance().link("a.out");
+    }
 
     // a map from direct dependency to the cpp/cppm files that depend on it
     std::map<File, std::vector<File>> fileToDependents;

@@ -102,6 +102,27 @@ export class FileManager {
       return *instance;
     }
 
+    // the file at `path`, typed by its extension (.cpp, .cppm, .o, .pcm)
+    std::optional<File> get(Path path) {
+      auto fsPath = std::filesystem::path(path.toFullPathString());
+
+      // the error_code overload returns false instead of throwing (e.g. no permission)
+      auto ec = std::error_code();
+      if (not std::filesystem::is_regular_file(fsPath, ec))
+        return std::nullopt;
+
+      auto ext = fsPath.extension();
+      if (ext == ".cpp")
+        return File(FileType::CPP, std::move(path));
+      if (ext == ".cppm")
+        return File(FileType::Module, std::move(path));
+      if (ext == ".o")
+        return File(FileType::Object, std::move(path));
+      if (ext == ".pcm")
+        return File(FileType::BMI, std::move(path));
+      return std::nullopt;
+    }
+
     Hash getHash(Path path);
 
     // the project modules that `file` imports, found with clang-scan-deps
@@ -142,7 +163,11 @@ export class FileManager {
       auto input = (file.fileType == FileType::Module) ? bmiPathFor(source) : source;
       auto object = buildDir / source.stem().concat(".o");
 
-      std::filesystem::create_directories(buildDir);
+      auto ec = std::error_code();
+      std::filesystem::create_directories(buildDir, ec);
+      if (ec)
+        return std::unexpected(CompileError{-1, "could not create " + buildDir.string() + ": " + ec.message()});
+
       auto result = runCompiler({"-c", input.string(), "-o", object.string()});
 
       if (result != SUCCESS) {
@@ -158,7 +183,11 @@ export class FileManager {
     std::expected<void, CompileError> precompile(const File& file) {
       auto source = std::filesystem::path(file.absPath.toFullPathString());
 
-      std::filesystem::create_directories(cacheDir);
+      auto ec = std::error_code();
+      std::filesystem::create_directories(cacheDir, ec);
+      if (ec)
+        return std::unexpected(CompileError{-1, "could not create " + cacheDir.string() + ": " + ec.message()});
+
       auto result = runCompiler({
           "--precompile", 
           source.string(), 
@@ -171,6 +200,40 @@ export class FileManager {
         auto err = CompileError{result, std::move(msg)};
         return std::unexpected(err);
       }
+      return {};
+    }
+
+    // links every .o in .build into the executable `output`
+    // the compile flags aren't passed: they only matter when compiling
+    std::expected<void, CompileError> link(const std::filesystem::path& output) {
+      auto ec = std::error_code();
+      auto cantRead = [&] {
+        return std::unexpected(CompileError{-1, "could not read " + buildDir.string() + ": " + ec.message()});
+      };
+
+      // not a range-for: that advances with ++, which throws. increment(ec) reports in ec
+      auto objects = std::vector<std::string>();
+      auto it = std::filesystem::directory_iterator(buildDir, ec);
+      for (; not ec and it != std::filesystem::directory_iterator(); it.increment(ec)) {
+        if (it->path().extension() == ".o")
+          objects.push_back(it->path().string());
+      }
+      if (ec)
+        return cantRead();
+      if (objects.empty())
+        return std::unexpected(CompileError{-1, "nothing to link: " + buildDir.string() + " has no .o files"});
+
+      // directory order is unspecified; sorting keeps the command the same every run
+      std::ranges::sort(objects);
+
+      auto command = quote(compiler);
+      for (const auto& object : objects)
+        command += " " + quote(object);
+      command += " -o " + quote(output.string());
+
+      auto result = runCommand(command);
+      if (result != SUCCESS)
+        return std::unexpected(CompileError{result, "could not link " + output.string()});
       return {};
     }
 
