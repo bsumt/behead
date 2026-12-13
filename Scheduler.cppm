@@ -24,7 +24,7 @@ export class Scheduler {
 
     using VisitMap = std::map<File, VisitState>;
 
-    //
+    // copying tasks from taskQ copy `this`
     Scheduler(const Scheduler&) = delete;
     Scheduler& operator=(const Scheduler&) = delete;
 
@@ -96,7 +96,6 @@ export class Scheduler {
     // will build and precompile a module for .cppm
     // will just build for .cpp
     std::optional<Task> createTaskFromFile(const File& file) {
-
       if (file.fileType != FileType::Module and file.fileType != FileType::CPP)
         return std::nullopt;
 
