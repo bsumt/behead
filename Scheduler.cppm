@@ -80,12 +80,15 @@ export class Scheduler {
       
       // Invariant: files returned from findDeps will always be CPP or Module files
       auto deps = fileMgr.findDeps(file);
-      numDepsToProcess[file] = deps.size();
+      if (not deps)
+        throw std::runtime_error(deps.error());
 
-      if (deps.empty())
+      numDepsToProcess[file] = deps->size();
+
+      if (deps->empty())
         noDepFiles.push_back(file);
 
-      for (const auto& dep : deps) {
+      for (const auto& dep : *deps) {
         auto visitState = visited[dep];
         if (visitState == VisitState::RecStack)
           return Report::HasCycle;
